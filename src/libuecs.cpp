@@ -145,7 +145,7 @@ void process_incoming_uecs() {
             if (!data_tag) return;
 
             char ccmtype[21] = {0};
-            int room = 0, region = 0;
+            int room = 0, region = 0, order = 0;
             float value = 0.0;
 
             // UECSでは type 属性の中身が CCMTYPE (例: type="InAirTemp")
@@ -329,27 +329,24 @@ int l_uecs_get(lua_State *L) {
     uint8_t highest_priority = 255; // UECSのpriorityは小さいほど高優先度（初期値は最低）
 
     for (int i = 0; i < MAX_UECS_SLOTS; i++) {
-        // アクティブかつ、有効期限内（valid == true）であり、
-        // ccmtype, room, region が一致しているスロットのみを対象とする
-        if (uecs_slots[i].active && 
-            uecs_slots[i].valid && 
-            uecs_slots[i].room == room && 
-            uecs_slots[i].region == region && 
-            strcmp(uecs_slots[i].ccmtype, ccmtype) == 0) {
-            
-            // 1. order 指定がある場合（order > 0）: 完全一致で確定
-            if (order > 0) {
-                if (uecs_slots[i].order == order) {
-                    best_index = i;
-                    break; // 指定号機の有効な値が見つかったので即探索終了
-                }
-            } 
-            // 2. order = 0（ワイルドカード）の場合: 有効なものの中で最もpriorityが小さいものを選択
-            else {
-                if (uecs_slots[i].priority < highest_priority) {
-                    highest_priority = uecs_slots[i].priority;
-                    best_index = i;
-                }
+        // アクティブかつ有効期限内（valid == true）のスロットを対象にする
+        if (!uecs_slots[i].active || !uecs_slots[i].valid) continue;
+        if (strcmp(uecs_slots[i].ccmtype, ccmtype) != 0) continue;
+        // room, region の一致確認（呼び出し側・スロット側のいずれかが 0 ならワイルドカード）
+        bool room_match   = (room == 0   || uecs_slots[i].room == 0   || uecs_slots[i].room == room);
+        bool region_match = (region == 0 || uecs_slots[i].region == 0 || uecs_slots[i].region == region);
+        if (!room_match || !region_match) continue;
+        // 1. order 指定がある場合（order > 0）: 完全一致で確定
+        if (order > 0) {
+            if (uecs_slots[i].order == order) {
+                best_index = i;
+                break; // 指定号機の有効な値が見つかったので即探索終了
+            }
+        } else {
+        // 2. order = 0（ワイルドカード）の場合: 有効なものの中で最もpriorityが小さいものを選択
+            if (uecs_slots[i].priority < highest_priority) {
+                highest_priority = uecs_slots[i].priority;
+                best_index = i;
             }
         }
     }
