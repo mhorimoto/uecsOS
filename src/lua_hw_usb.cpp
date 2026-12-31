@@ -15,12 +15,23 @@ FT232H_MPSSE ft232h_1(myusb);
 FT232H_MPSSE ft232h_2(myusb);
 FT232H_MPSSE ft232h_3(myusb);
 FT232H_MPSSE ft232h_4(myusb);
+class TrackedHub : public USBHub {
+public:
+    TrackedHub(USBHost &host) : USBHub(host) {}
+protected:
+    bool claim(Device_t *dev, int type, const uint8_t *descriptors, uint32_t len) override {
+        if (dev != nullptr) {
+            FT232H_MPSSE::recordTopology(dev->address, dev->hub_address, dev->hub_port);
+        }
+        return USBHub::claim(dev, type, descriptors, len);
+    }
+};
 
-USBHub hub0(myusb);
-USBHub hub1(myusb);
-USBHub hub2(myusb);
-USBHub hub3(myusb);
-USBHub hub4(myusb);
+TrackedHub hub0(myusb);
+TrackedHub hub1(myusb);
+TrackedHub hub2(myusb);
+TrackedHub hub3(myusb);
+TrackedHub hub4(myusb);
 
 FT232H_MPSSE* ft_devices[MAX_FT232H_DEVICES] = {
     &ft232h_0, &ft232h_1, &ft232h_2, &ft232h_3, &ft232h_4

@@ -72,9 +72,13 @@ String FT232H_MPSSE::getTopologyPath() {
         uint8_t p_addr = topo_hub_addr[current_parent_addr];
         uint8_t p_port = topo_hub_port[current_parent_addr];
 
+        if (p_addr == 0) {
+            // 親がルート直結の1段目ハブ（hub_address == 0）ならアドレスを入れずに確定
+            path = String(p_port) + "-" + path;
+            break;
+        }
         if (p_port == 0) {
-            // ★修正2: USBHubドライバに先取りされてキャッシュが漏れた場合のフォールバック
-            // 親ハブの「物理ポート」が不明な場合は「ハブのアドレス(ID)」で代用し、一意性を保つ
+            // それ以外の予期せぬ未記録ハブのフォールバック
             path = "Hub(" + String(current_parent_addr) + ")-" + path;
             break;
         }
@@ -270,6 +274,13 @@ void FT232H_MPSSE::control(const Transfer_t *transfer) {
         delayMicroseconds(10000); // 10ms
         allOff();
         break;
+    }
+}
+
+void FT232H_MPSSE::recordTopology(uint8_t addr, uint8_t hub_addr, uint8_t hub_port) {
+    if (addr < 128) {
+        topo_hub_addr[addr] = hub_addr;
+        topo_hub_port[addr] = hub_port;
     }
 }
 

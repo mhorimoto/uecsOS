@@ -46,6 +46,7 @@ public:
     uint8_t getHubPort() { return (claimed_dev != nullptr) ? claimed_dev->hub_port : 0; }
     // 完全な物理トポロジ・パスの取得
     String getTopologyPath();
+    static void recordTopology(uint8_t addr, uint8_t hub_addr, uint8_t hub_port);
 
     // バイト単位の直接書き込み
     void setADBUS(uint8_t value);
