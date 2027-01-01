@@ -1,6 +1,6 @@
 #ifndef LIBUECS_H
 #define LIBUECS_H
-#define LIBUECS_H_VERSION "0.0.6"
+#define LIBUECS_H_VERSION "0.0.8"
 #include <Arduino.h>
 #include <NativeEthernet.h>
 struct CCMData {
@@ -10,6 +10,7 @@ struct CCMData {
     uint8_t region;          // 系統番号 0は全ての系統-127まで
     uint16_t order;           // 通し番号 0は全ての装置向け-30000まで
     uint8_t priority;        // 優先度 0-30 (数値が小さいほど優先度が高い)
+    uint8_t recv_priority = 255; // 【R専用】現在保持している有効データの優先度
     float value;         // 物理量
     uint8_t num_digit;    // 桁数
     uint8_t decimal_places; // 小数点以下の桁数
@@ -35,5 +36,5 @@ void process_incoming_uecs();       // 受信(R)スロットの処理
 void check_uecs_lifespan();         // 寿命監視用関数
 // --- UECS管理電文プロセッサー（16529ポートの実務担当） ---
 void reply_to_nodescan(IPAddress remoteIP, uint16_t remotePort);
-void reply_to_ccmscan(IPAddress remoteIP, uint16_t remotePort);
+void reply_to_ccmscan(IPAddress remoteIP, uint16_t remotePort, int req_page = 1);
 #endif

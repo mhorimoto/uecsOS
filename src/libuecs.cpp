@@ -7,7 +7,7 @@
 #include <NativeEthernetUdp.h>
 #include <EEPROM.h>
 
-#define LIBUECS_VERSION "0.1.2"
+#define LIBUECS_VERSION "0.1.4"
 
 extern "C" {
     #include "lua.h"
@@ -67,6 +67,7 @@ bool set_uecs_slot_internal(char p_type, const char* p_ccmtype, uint8_t room, ui
         uecs_slots[target_slot].interval_sec = interval_sec;
         uecs_slots[target_slot].last_update_ms = 0; 
         uecs_slots[target_slot].valid = (p_type == 'S'); 
+        uecs_slots[target_slot].recv_priority = 255;
         uecs_slots[target_slot].active = true;
         return true;
     }
@@ -145,7 +146,7 @@ void process_incoming_uecs() {
             if (!data_tag) return;
 
             char ccmtype[21] = {0};
-            int room = 0, region = 0, order = 0;
+            int room = 0, region = 0, order = 0, recv_priority = 255;;
             float value = 0.0;
 
             // UECSでは type 属性の中身が CCMTYPE (例: type="InAirTemp")
@@ -166,6 +167,9 @@ void process_incoming_uecs() {
             p = strstr(data_tag, "order=\"");
             if (p) order = atoi(p + 7);
 
+            p = strstr(data_tag, "priority=\"");
+            if (p) recv_priority = atoi(p + 10);
+
             // 値の抽出 (タグの終端 '>' の次)
             const char* tag_end = strchr(data_tag, '>');
             if (tag_end) value = atof(tag_end + 1);
@@ -180,12 +184,19 @@ void process_incoming_uecs() {
                 bool order_match  = (uecs_slots[i].order == 0  || uecs_slots[i].order == order);
 
                 if (room_match && region_match && order_match && strcmp(uecs_slots[i].ccmtype, ccmtype) == 0) {
-                    uecs_slots[i].value = value;
-                    uecs_slots[i].last_update_ms = millis();
-                    uecs_slots[i].valid = true;
+                    // スロット設定のpriority以下（同等以上の優先度）のみ受け付ける
+                    if (recv_priority <= uecs_slots[i].priority) {
+                        // 無効状態，または現在保持中のデータと同等以上の優先度なら更新
+                        if (!uecs_slots[i].valid || recv_priority <= uecs_slots[i].recv_priority) {
+                            uecs_slots[i].value = value;
+                            uecs_slots[i].recv_priority = (uint8_t)recv_priority;
+                            uecs_slots[i].last_update_ms = millis();
+                            uecs_slots[i].valid = true;
 
-                    Serial.printf("UECS: [Recv] Slot %d (%s r:%d g:%d o:%d) = %.2f\n", i, ccmtype, room, region, order, value);
-                    break; 
+                            Serial.printf("UECS: [Recv] Slot %d (%s r:%d g:%d o:%d p:%d) = %.2f\r\n",
+                                          i, ccmtype, room, region, order, recv_priority, value);
+                        }
+                    }
                 }
             }
         }
@@ -203,6 +214,7 @@ void check_uecs_lifespan() {
         
         if (uecs_slots[i].valid && (current_ms - uecs_slots[i].last_update_ms > lifespan_ms)) {
             uecs_slots[i].valid = false;
+            uecs_slots[i].recv_priority = 255;
             Serial.printf("UECS: [Timeout] Slot %d (%s) data expired.\n", i, uecs_slots[i].ccmtype);
         }
     }
@@ -252,6 +264,7 @@ int l_uecs_depublish(lua_State *L) {
         } else if (target_slot >= 1 && target_slot < MAX_UECS_SLOTS) {
             uecs_slots[target_slot].active = false;
             uecs_slots[target_slot].valid = false;
+            uecs_slots[target_slot].recv_priority = 255;
             Serial.printf("UECS: Slot %d deactivated by index.\n", target_slot);
         }
         return 0;
@@ -343,9 +356,10 @@ int l_uecs_get(lua_State *L) {
                 break; // 指定号機の有効な値が見つかったので即探索終了
             }
         } else {
-        // 2. order = 0（ワイルドカード）の場合: 有効なものの中で最もpriorityが小さいものを選択
-            if (uecs_slots[i].priority < highest_priority) {
-                highest_priority = uecs_slots[i].priority;
+            // 2. order = 0（ワイルドカード）の場合: 有効なものの中で最もpriorityが小さいものを選択
+            uint8_t eff_pri = (uecs_slots[i].type == 'R') ? uecs_slots[i].recv_priority : uecs_slots[i].priority;
+            if (eff_pri < highest_priority) {
+                highest_priority = eff_pri;
                 best_index = i;
             }
         }
@@ -367,6 +381,7 @@ void clear_uecs_slots() {
     for (int i = 1; i < MAX_UECS_SLOTS; i++) {
         uecs_slots[i].active = false;
         uecs_slots[i].valid = false;
+        uecs_slots[i].recv_priority = 255;
     }
     Serial.println("UECS: All slots (except Slot 0) cleared.");
 }
@@ -542,49 +557,73 @@ void reply_to_nodescan(IPAddress remoteIP, uint16_t remotePort) {
     Serial.printf("UECS: Replied to NODESCAN from %d.%d.%d.%d\n", remoteIP[0], remoteIP[1], remoteIP[2], remoteIP[3]);
 }
 // --- CCMSCAN応答エンジン ---
-void reply_to_ccmscan(IPAddress remoteIP, uint16_t remotePort) {
-    char xml[1024]; // 全スロット(最大10)を収容するためのバッファ
-    char ccm_buf[128];
-    
-    IPAddress ip = Ethernet.localIP();
-    uint8_t mac[6];
-    Ethernet.MACAddress(mac); // NativeEthernetの標準関数でMACを取得
+static const char* interval_to_lv(uint16_t interval_sec) {
+    if (interval_sec == 1)  return "A-1S-0";
+    if (interval_sec == 10) return "A-10S-0";
+    if (interval_sec == 60) return "A-1M-0";
+    if (interval_sec == 0)  return "B-0";
+    return "A-10S-0";
+}
 
-    // UECS XMLヘッダとノード情報
+// --- CCMSCAN応答エンジン（UECS 1.00-E10 表3-14 準拠・1ページ2 CCM） ---
+void reply_to_ccmscan(IPAddress remoteIP, uint16_t remotePort, int req_page) {
+    const int ITEMS_PER_PAGE = 2;
+    int active_indices[MAX_UECS_SLOTS];
+    int total_items = 0;
+
+    for (int i = 0; i < MAX_UECS_SLOTS; i++) {
+        if (uecs_slots[i].active) {
+            active_indices[total_items++] = i;
+        }
+    }
+
+    int total_pages = (total_items == 0) ? 1 : (total_items + ITEMS_PER_PAGE - 1) / ITEMS_PER_PAGE;
+    if (req_page < 1) req_page = 1;
+    if (req_page > total_pages) req_page = total_pages;
+
+    int start_idx = (req_page - 1) * ITEMS_PER_PAGE;
+    int end_idx = start_idx + ITEMS_PER_PAGE;
+    if (end_idx > total_items) end_idx = total_items;
+    int count_in_page = end_idx - start_idx;
+
+    char xml[512];
+    char ccm_buf[160];
+
     snprintf(xml, sizeof(xml),
         "<?xml version=\"1.0\"?>\n"
         "<UECS ver=\"1.00-E10\">\n"
-        "<IP>%d.%d.%d.%d</IP>\n"
-        "<MAC>%02X%02X%02X%02X%02X%02X</MAC>\n",
-        ip[0], ip[1], ip[2], ip[3],
-        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        "<CCMNUM page=\"%d\" total=\"%d\">%d</CCMNUM>\n",
+        req_page, total_pages, count_in_page);
 
-    // アクティブな全スロットをXMLタグ化して追加
-    for (int i = 0; i < MAX_UECS_SLOTS; i++) {
-        if (uecs_slots[i].active) {
-            snprintf(ccm_buf, sizeof(ccm_buf),
-                "<CCM type=\"%c\" room=\"%d\" region=\"%d\" order=\"%d\" priority=\"%d\" ccmtype=\"%s\" />\n",
-                uecs_slots[i].type,
-                uecs_slots[i].room,
-                uecs_slots[i].region,
-                uecs_slots[i].order,
-                uecs_slots[i].priority,
-                uecs_slots[i].ccmtype);
-            
-            // バッファオーバーフロー防止を兼ねて結合
-            strncat(xml, ccm_buf, sizeof(xml) - strlen(xml) - 1);
-        }
+    for (int n = start_idx; n < end_idx; n++) {
+        int slot = active_indices[n];
+        const CCMData& s = uecs_slots[slot];
+        snprintf(ccm_buf, sizeof(ccm_buf),
+            "<CCM No=\"%d\" room=\"%d\" region=\"%d\" order=\"%d\" priority=\"%d\" "
+            "cast=\"%d\" unit=\"%s\" SR=\"%c\" LV=\"%s\">%s</CCM>\n",
+            n,
+            s.room,
+            s.region,
+            s.order,
+            s.priority,
+            s.decimal_places,
+            "", // unit: 必要なら CCMData に追加して出力
+            s.type,
+            interval_to_lv(s.interval_sec),
+            s.ccmtype);
+
+        strncat(xml, ccm_buf, sizeof(xml) - strlen(xml) - 1);
     }
-    
-    // フッタを追加
+
     strncat(xml, "</UECS>", sizeof(xml) - strlen(xml) - 1);
 
-    // 要求元(PC等)のIPとポートへ返信
     UecsUdp.beginPacket(remoteIP, remotePort);
     UecsUdp.write(xml);
     UecsUdp.endPacket();
-    
-    Serial.printf("UECS: Replied to CCMSCAN from %d.%d.%d.%d\n", remoteIP[0], remoteIP[1], remoteIP[2], remoteIP[3]);
+
+    Serial.printf("UECS: Replied to CCMSCAN page %d/%d (%d items) to %d.%d.%d.%d\r\n",
+                  req_page, total_pages, count_in_page,
+                  remoteIP[0], remoteIP[1], remoteIP[2], remoteIP[3]);
 }
 
 int luaopen_uecs(lua_State *L) {

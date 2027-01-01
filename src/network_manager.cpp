@@ -4,7 +4,7 @@
 #include <NativeEthernetUdp.h>
 #include <EEPROM.h>
 
-#define NETWORK_MANAGER_VERSION "0.0.4"
+#define NETWORK_MANAGER_VERSION "0.0.5"
 
 EthernetUDP NodeScanUdp;
 const unsigned int NODESCAN_PORT = 16529;
@@ -17,7 +17,7 @@ void init_network_manager() {
 
 void process_network_manager() {
     int packetSize = NodeScanUdp.parsePacket();
-    extern void reply_to_ccmscan(IPAddress remoteIP, uint16_t remotePort);
+    void reply_to_ccmscan(IPAddress remoteIP, uint16_t remotePort, int req_page = 1);
     extern void reply_to_nodescan(IPAddress remoteIP, uint16_t remotePort);
     if (packetSize) {
         char packetBuffer[256];
@@ -32,7 +32,10 @@ void process_network_manager() {
                 IPAddress remIP = NodeScanUdp.remoteIP();
                 Serial.printf("Network: Replied to NODESCAN from %d.%d.%d.%d\n", remIP[0], remIP[1], remIP[2], remIP[3]);
             } else if (strstr(packetBuffer, "CCMSCAN") != NULL || strstr(packetBuffer, "ccmscan") != NULL) {
-                reply_to_ccmscan(NodeScanUdp.remoteIP(), NodeScanUdp.remotePort());
+                int req_page = 1;
+                const char* p = strstr(packetBuffer, "page=\"");
+                if (p) req_page = atoi(p + 6);
+                reply_to_ccmscan(NodeScanUdp.remoteIP(), NodeScanUdp.remotePort(), req_page);
                 Serial.println("Network: Received CCMSCAN request, but will be handled by UECS engine.");
             }
         }
