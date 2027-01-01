@@ -9,9 +9,13 @@ dofile("device_manager.lua")
 -- 2. トポロジの解決と論理名バインド
 init_devices()
 
--- 3. UECS受信スロットの登録 (外部からの気温データを10秒周期で監視)
+-- 3. UECS通信スロットの登録 (外部からの気温データを10秒周期で監視)
 -- Room=1, Region=1, Order=1, Priority=15, Lifespan=10秒 (30秒未達でexpired)
-uecs.publish("R", "InAirTemp", 1, 1, 1, 15, 0.0, 1, 1, 10)
+local ok = pcall(dofile, "slots.lua")
+if not ok then
+    uecs.cnd("cnd", 127, 127, 9, 29, 0)
+    uecs.publish("R", "InAirTemp", 127, 127, 9, 15, 0.0, 1, 1, 10)
+end
 
 -- 内部カウンタ
 local counter_1sec = 0
@@ -35,7 +39,7 @@ function exec10sec()
     counter_10sec = counter_10sec + 1
     
     -- UECSコアから最新の InAirTemp を取得
-    local temp_val, is_valid = uecs.get("InAirTemp", 1, 1)
+    local temp_val, is_valid = uecs.get("InAirTemp", 127, 127,9, 15)
 
     if is_valid then
         print(string.format("[Control:10s #%d] InAirTemp = %.1f C (Target: %.1f C)", 
